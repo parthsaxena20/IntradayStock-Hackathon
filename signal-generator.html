@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Intraday Buy/Sell Signal Generator</title>
+<style>
+ body{font-family:system-ui,sans-serif;background:#0f1420;color:#e6e9f0;margin:0;padding:20px}
+ h1{font-size:22px;margin:0 0 12px}
+ .wrap{max-width:1100px;margin:auto}
+ input{width:100%;padding:12px;border-radius:8px;border:1px solid #2a3350;background:#171d2e;color:#fff;font-size:15px;box-sizing:border-box}
+ .grid{display:grid;grid-template-columns:300px 1fr;gap:16px;margin-top:14px}
+ .card{background:#171d2e;border:1px solid #2a3350;border-radius:10px;padding:14px}
+ .item{display:flex;justify-content:space-between;padding:8px;border-radius:6px;cursor:pointer;font-size:14px}
+ .item:hover,.item.sel{background:#232b45}
+ .buy{color:#2ecc71}.sell{color:#ff5c5c}.hold{color:#f1c40f}
+ .big{font-size:30px;font-weight:700}
+ .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:10px 0}
+ .kpis div{background:#10162a;padding:10px;border-radius:8px;font-size:12px;color:#9aa4bf}
+ .kpis b{display:block;color:#fff;font-size:17px;margin-top:3px}
+ table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
+ td,th{padding:7px;border-bottom:1px solid #2a3350;text-align:left}
+ canvas{width:100%;height:340px;display:block}
+ small{color:#8a94b0}
+ #list{max-height:560px;overflow:auto}
+ .top{display:flex;justify-content:space-between;align-items:center;gap:10px}
+ .live{font-size:12px;color:#9aa4bf;display:flex;align-items:center;gap:8px;white-space:nowrap}
+ .dot{width:8px;height:8px;border-radius:50%;background:#2ecc71;animation:p 1.5s infinite}
+ @keyframes p{50%{opacity:.25}}
+ button{background:#232b45;color:#e6e9f0;border:1px solid #2a3350;border-radius:6px;padding:5px 10px;cursor:pointer;font-size:12px}
+ button:hover{background:#2d3757}
+ @media(max-width:800px){.grid{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <h1>AI Intraday Buy/Sell Signal Generator</h1>
+ <input id="q" placeholder="Search any company or ticker (e.g. Apple, TSLA, Reliance, or any name)…" autocomplete="off">
+ <div class="grid">
+  <div class="card">
+   <b>Highest-value companies</b><br><small>Ranked by market cap (illustrative)</small>
+   <div id="list"></div>
+  </div>
+  <div class="card">
+   <div class="top">
+    <div id="head"></div>
+    <div class="live"><span class="dot"></span><span id="live">—</span><button id="now">Update now</button></div>
+   </div>
+   <div class="kpis" id="kpis"></div>
+   <canvas id="cv" width="1400" height="680"></canvas>
+   <small>— Price (5-min bars) &nbsp; ┅ SMA 20 &nbsp; ▲ Buy &nbsp; ▼ Sell &nbsp; ┅ purple: forecast path (next 60 minutes)</small>
+   <h3>Intraday prediction (refreshes every 5 minutes)</h3>
+   <table id="fc"></table>
+  </div>
+ </div>
+ <p><small>Demo with simulated 5-minute bars, not live market data. Prices and rankings are illustrative only. Any name you type generates its own simulated series. Every 5 minutes a new bar is added, and the models (logistic regressions) are retrained in your browser on the last ~1,500 bars (about 5 days of continuous 5-min data): first 80% for training (time-ordered), last 20% for testing. Probabilities near 50% become HOLD. Not financial advice.</small></p>
+</div>
+<script>
+const CO=[["Nvidia","NVDA",190],["Microsoft","MSFT",480],["Apple","AAPL",250],["Alphabet","GOOGL",290],["Amazon","AMZN",230],["Saudi Aramco","2222",28],["Meta Platforms","META",650],["Broadcom","AVGO",340],["Tesla","TSLA",420],["Berkshire Hathaway","BRK.B",500],["TSMC","TSM",290],["Eli Lilly","LLY",800],["JPMorgan Chase","JPM",300],["Walmart","WMT",100],["Visa","V",340],["Oracle","ORCL",230],["Tencent","0700",600],["Reliance Industries","RELIANCE",1450],["Samsung Electronics","005930",95],["Mastercard","MA",570],["Netflix","NFLX",1100],["Costco","COST",920],["ASML","ASML",950],["TCS","TCS",3200],["HDFC Bank","HDFCBANK",1000]];
+const $=id=>document.getElementById(id);
+const BAR=300000, KEEP=1500, HZ=[1,3,6,12]; // horizons in 5-min bars: 5, 15, 30, 60 min
+const ANCHOR=Math.floor(Date.UTC(2026,0,1)/BAR);
+const slotNow=()=>Math.floor(Date.now()/BAR);
+const hhmm=t=>new Date(t).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function hash(str){let h=2166136261;for(const c of str){h^=c.charCodeAt(0);h=Math.imul(h,16777619)}return h>>>0}
+// Simulated intraday source. Replace this function with a real intraday API to use live data.
+function gen(sym,base){const r=rng(hash(sym)),g=()=>{let u=0;for(let i=0;i<6;i++)u+=r();return(u-3)/0.7};
+ const now=slotNow(),total=Math.max(now-ANCHOR+1,KEEP+50),vol=0.0008+r()*0.0012;
+ let p=base*(0.8+r()*0.4),prev=0;const all=[];
+ for(let i=0;i<total;i++){const ret=0.00002+0.1*prev+vol*g()+0.0003*Math.log(base/p);prev=ret;p*=1+ret;all.push(p)}
+ const c=all.slice(-KEEP),n=c.length,times=[];
+ for(let i=0;i<n;i++)times.push((now-(n-1-i))*BAR);
+ return{c,times,now}}
+function sma(c,i,k){let s=0;for(let j=i-k+1;j<=i;j++)s+=c[j];return s/k}
+function feat(c,i){const r=k=>c[i]/c[i-k]-1;let g=0,l=0;for(let j=i-13;j<=i;j++){const d=c[j]-c[j-1];d>0?g+=d:l-=d}
+ const rsi=l===0?100:100-100/(1+g/l);let m=0,v=0;for(let j=i-9;j<=i;j++)m+=c[j]/c[j-1]-1;m/=10;
+ for(let j=i-9;j<=i;j++)v+=(c[j]/c[j-1]-1-m)**2;
+ return[r(1),r(3),r(6),r(12),c[i]/sma(c,i,20)-1,(rsi-50)/50,Math.sqrt(v/10)]}
+function train(X,y){const d=X[0].length,w=Array(d).fill(0);let b=0;
+ for(let e=0;e<300;e++){const gw=Array(d).fill(0);let gb=0;
+  for(let i=0;i<X.length;i++){let z=b;for(let k=0;k<d;k++)z+=w[k]*X[i][k];const er=1/(1+Math.exp(-z))-y[i];
+   for(let k=0;k<d;k++)gw[k]+=er*X[i][k];gb+=er}
+  for(let k=0;k<d;k++)w[k]-=0.1*(gw[k]/X.length+0.01*w[k]);b-=0.1*gb/X.length}
+ return{w,b}}
+const prob=(m,x)=>{let z=m.b;for(let k=0;k<x.length;k++)z+=m.w[k]*x[k];return 1/(1+Math.exp(-z))};
+function sig(p){return p>0.55?"BUY":p<0.45?"SELL":"HOLD"}
+function analyze(sym,base){
+ const{c,times,now}=gen(sym,base),n=c.length,F=[];for(let i=20;i<n;i++)F[i]=feat(c,i);
+ const res=[];let mu,sd;
+ HZ.forEach((h,hi)=>{const idx=[];for(let i=20;i<n-h;i++)idx.push(i);
+  const cut=Math.floor(idx.length*0.8),tr=idx.slice(0,cut),te=idx.slice(cut);
+  if(hi===0){const d=7;mu=Array(d).fill(0);sd=Array(d).fill(0);tr.forEach(i=>F[i].forEach((v,k)=>mu[k]+=v/tr.length));
+   tr.forEach(i=>F[i].forEach((v,k)=>sd[k]+=(v-mu[k])**2/tr.length));sd=sd.map(Math.sqrt)}
+  const nz=x=>x.map((v,k)=>(v-mu[k])/(sd[k]||1));
+  const m=train(tr.map(i=>nz(F[i])),tr.map(i=>c[i+h]>c[i]?1:0));
+  let ok=0;te.forEach(i=>{if((prob(m,nz(F[i]))>0.5)===(c[i+h]>c[i]))ok++});
+  res.push({h,p:prob(m,nz(F[n-1])),acc:ok/te.length,m,nz})});
+ const m2=res[1],marks=[];let last="";
+ for(let i=n-120;i<n;i++){const s=sig(prob(m2.m,m2.nz(F[i])));if(s!==last&&s!=="HOLD"){marks.push({i,s});last=s}}
+ let atr=0;for(let i=n-14;i<n;i++)atr+=Math.abs(c[i]-c[i-1]);atr/=14;
+ return{c,times,now,res,marks,atr}}
+let cur=null,lastSlot=0;
+function show(name,sym,base){
+ cur={name,sym,base};
+ const A=analyze(sym,base),{c,times,now,res,marks,atr}=A,n=c.length,price=c[n-1];lastSlot=now;
+ const avg=res.reduce((a,r)=>a+r.p,0)/res.length,s=sig(avg),cls=s.toLowerCase();
+ const conf=Math.round(Math.abs(avg-0.5)*200),acc=res.reduce((a,r)=>a+r.acc,0)/res.length;
+ const chg=(price/c[n-2]-1)*100,rv=atr*3;
+ const sl=s==="SELL"?price+rv*1.5:price-rv*1.5,tg=s==="SELL"?price-rv*2.5:price+rv*2.5;
+ $("head").innerHTML=`<small>${name} · ${sym} · last bar ${hhmm(times[n-1])}</small><div>Recommendation: <span class="big ${cls}">${s}</span></div>`;
+ $("kpis").innerHTML=`<div>Price<b>${price.toFixed(2)}</b></div><div>5-min change<b class="${chg>=0?'buy':'sell'}">${chg.toFixed(2)}%</b></div>
+ <div>Confidence<b>${conf}%</b></div><div>Avg test accuracy<b>${(acc*100).toFixed(1)}%</b></div>
+ <div>Entry<b>${price.toFixed(2)}</b></div><div>Stop-loss<b>${sl.toFixed(2)}</b></div><div>Target<b>${tg.toFixed(2)}</b></div><div>Signals shown<b>${marks.length}</b></div>`;
+ const path=res.map(r=>price+(r.p-0.5)*2*atr*Math.sqrt(r.h)*1.5);
+ $("fc").innerHTML="<tr><th>Horizon</th><th>Target time</th><th>Prob. up</th><th>Signal</th><th>Test acc.</th><th>Expected price</th></tr>"+
+ res.map((r,i)=>{const sg=sig(r.p);
+  return`<tr><td>Next ${r.h*5} min</td><td>${hhmm((now+r.h)*BAR)}</td><td>${(r.p*100).toFixed(1)}%</td><td class="${sg.toLowerCase()}">${sg}</td><td>${(r.acc*100).toFixed(1)}%</td><td>${path[i].toFixed(2)}</td></tr>`}).join("");
+ draw(c,times,marks,path);
+ document.querySelectorAll(".item").forEach(e=>e.classList.toggle("sel",e.dataset.s===sym))}
+function draw(c,times,marks,path){
+ const cv=$("cv"),x=cv.getContext("2d"),W=cv.width,H=cv.height,N=120,n=c.length,start=n-N,ext=12;
+ x.clearRect(0,0,W,H);const all=c.slice(start).concat(path),mn=Math.min(...all),mx=Math.max(...all),pad=(mx-mn)*0.08||1;
+ const X=i=>40+(i-start)/(N+ext)*(W-60),Y=v=>H-40-(v-mn+pad)/(mx-mn+2*pad)*(H-70);
+ x.setLineDash([]);x.lineWidth=1;x.strokeStyle="#242c47";x.fillStyle="#8a94b0";x.font="20px sans-serif";
+ for(let k=0;k<5;k++){const v=mn+(mx-mn)*k/4,y=Y(v);x.beginPath();x.moveTo(40,y);x.lineTo(W-10,y);x.stroke();x.fillText(v.toFixed(2),44,y-4)}
+ for(let k=0;k<5;k++){const i=start+Math.round((N-1)*k/4);x.fillText(hhmm(times[i]),X(i)-24,H-10)}
+ x.beginPath();x.strokeStyle="#4da3ff";x.lineWidth=3;for(let i=start;i<n;i++)i===start?x.moveTo(X(i),Y(c[i])):x.lineTo(X(i),Y(c[i]));x.stroke();
+ x.beginPath();x.strokeStyle="#f1c40f";x.lineWidth=2;x.setLineDash([6,5]);
+ for(let i=start;i<n;i++){const s=sma(c,i,20);i===start?x.moveTo(X(i),Y(s)):x.lineTo(X(i),Y(s))}x.stroke();
+ x.beginPath();x.strokeStyle="#c58bff";x.moveTo(X(n-1),Y(c[n-1]));path.forEach((v,k)=>x.lineTo(X(n-1+HZ[k]),Y(v)));x.stroke();x.setLineDash([]);
+ marks.forEach(m=>{const buy=m.s==="BUY",px=X(m.i),py=Y(c[m.i])+(buy?22:-22);x.fillStyle=buy?"#2ecc71":"#ff5c5c";x.beginPath();
+  if(buy){x.moveTo(px,py-14);x.lineTo(px-9,py+4);x.lineTo(px+9,py+4)}else{x.moveTo(px,py+14);x.lineTo(px-9,py-4);x.lineTo(px+9,py-4)}x.fill()})}
+function renderList(){const t=$("q").value.trim().toLowerCase();
+ const f=CO.filter(c=>!t||c[0].toLowerCase().includes(t)||c[1].toLowerCase().includes(t));
+ let h=f.map(c=>`<div class="item" data-s="${c[1]}" data-n="${c[0]}"><span>${c[0]} <small>${c[1]}</small></span></div>`).join("");
+ if(t&&!f.some(c=>c[1].toLowerCase()===t))h=`<div class="item" data-s="${t.toUpperCase()}" data-n="${$("q").value.trim()}">🔍 Analyze “${$("q").value.trim()}”</div>`+h;
+ $("list").innerHTML=h;
+ document.querySelectorAll(".item").forEach(e=>e.onclick=()=>{const co=CO.find(c=>c[1]===e.dataset.s);show(e.dataset.n,e.dataset.s,co?co[2]:50+hash(e.dataset.s)%450)})}
+$("q").oninput=renderList;
+$("q").onkeydown=e=>{if(e.key==="Enter"){const f=document.querySelector(".item");if(f)f.click()}};
+$("now").onclick=()=>cur&&show(cur.name,cur.sym,cur.base);
+// 5-minute refresh: on each new 5-min boundary, add the new bar, retrain and re-predict
+setInterval(()=>{
+ if(cur&&slotNow()!==lastSlot)show(cur.name,cur.sym,cur.base);
+ const left=Math.ceil(((slotNow()+1)*BAR-Date.now())/1000);
+ $("live").textContent=`Live · next update in ${Math.floor(left/60)}:${String(left%60).padStart(2,"0")}`},1000);
+renderList();show(CO[0][0],CO[0][1],CO[0][2]);
+</script>
+</body>
+</html>
